@@ -1,0 +1,23 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Backup files
+*_bak
+*.bak
+
+# Local configuration
+fms_tester_config.json
+
+# Python virtual environment
+venv/
+.venv/
+
+# IDE
+.vscode/
+.idea/

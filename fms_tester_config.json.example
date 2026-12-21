@@ -1,0 +1,8 @@
+{
+  "mqtt_host": "emqx-stage.hino-itraq.com.tw",
+  "mqtt_port": 8883,
+  "mqtt_user": "your_username",
+  "mqtt_pass": "your_password",
+  "ws_url": "ws://localhost:3000",
+  "topic_template": "v1/remote-start/status/{device_id}"
+}
