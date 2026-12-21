@@ -62,12 +62,81 @@ DEFAULT_TOPIC_TEMPLATE = _EXTERNAL_CONFIG.get("topic_template", "v1/remote-start
 AUTO_PLAY_STEP_DELAY = 1.5
 
 
+class ScrollableFrame(ttk.Frame):
+    """可垂直捲動的容器。子元件請放進 self.inner。
+
+    - 視窗夠高時：inner 會被撐到跟可視區一樣高，裡面 expand=True 的元件照常延展。
+    - 視窗不夠高時：inner 維持自身需要的高度，右側出現捲軸，可用滑鼠滾輪捲動。
+    - 滑鼠停在 Text / ScrolledText 上時，滾輪交給該文字框自己捲動。
+    """
+
+    def __init__(self, parent, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.vbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+
+        self.inner = ttk.Frame(self.canvas)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._vbar_visible = False
+
+        self.inner.bind("<Configure>", lambda e: self._relayout())
+        self.canvas.bind("<Configure>", lambda e: self._relayout())
+
+        # 只在滑鼠進入此區域時接管滾輪
+        self.bind("<Enter>", lambda e: self._bind_wheel())
+        self.bind("<Leave>", lambda e: self._unbind_wheel())
+
+    def _relayout(self):
+        cw = self.canvas.winfo_width()
+        ch = self.canvas.winfo_height()
+        need_h = self.inner.winfo_reqheight()
+        self.canvas.itemconfigure(self._win, width=cw, height=max(ch, need_h))
+        self.canvas.configure(scrollregion=(0, 0, cw, max(ch, need_h)))
+
+        need_bar = need_h > ch > 1
+        if need_bar and not self._vbar_visible:
+            self.vbar.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
+            self._vbar_visible = True
+        elif not need_bar and self._vbar_visible:
+            self.vbar.pack_forget()
+            self._vbar_visible = False
+            self.canvas.yview_moveto(0)
+
+    def _bind_wheel(self):
+        self.bind_all("<MouseWheel>", self._on_wheel)       # Windows / macOS
+        self.bind_all("<Button-4>", self._on_wheel)         # Linux 上滾
+        self.bind_all("<Button-5>", self._on_wheel)         # Linux 下滾
+
+    def _unbind_wheel(self):
+        self.unbind_all("<MouseWheel>")
+        self.unbind_all("<Button-4>")
+        self.unbind_all("<Button-5>")
+
+    def _on_wheel(self, event):
+        if not self._vbar_visible:
+            return
+        # 文字框自己有捲軸，讓它自己處理
+        if isinstance(event.widget, tk.Text):
+            return
+        if getattr(event, "num", None) == 4:
+            step = -1
+        elif getattr(event, "num", None) == 5:
+            step = 1
+        elif sys.platform == "darwin":
+            step = -event.delta
+        else:
+            step = -int(event.delta / 120) or (-1 if event.delta > 0 else 1)
+        self.canvas.yview_scroll(step, "units")
+
+
 class FmsTesterApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("FMS 車機模擬器 & 狀態視覺化工具_v0.71")
-        self.geometry("1200x780")
-        self.minsize(1000, 650)
+        self.title("FMS 車機模擬器 & 狀態視覺化工具_v0.72")
+        self._fit_window_to_screen(1200, 780)
 
         # MQTT / WS 連線狀態
         self.mqtt_client = None
@@ -97,6 +166,18 @@ class FmsTesterApp(tk.Tk):
     # UI 初始化
     # =========================================================================
 
+    def _fit_window_to_screen(self, want_w, want_h):
+        """依螢幕可用大小決定視窗尺寸，避免在小螢幕 / Windows 125%~150% 縮放下超出畫面。"""
+        self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        # 預留工作列 / Dock / 標題列的空間
+        w = min(want_w, sw - 40)
+        h = min(want_h, sh - 100)
+        x = max((sw - w) // 2, 0)
+        y = max((sh - h) // 2 - 20, 0)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(min(800, w), min(480, h))
+
     def _init_ui(self):
         style = ttk.Style()
         style.theme_use("clam")
@@ -104,13 +185,24 @@ class FmsTesterApp(tk.Tk):
         main_pane = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         main_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        left_frame = ttk.Frame(main_pane)
+        # 左側內容最多，改成可捲動容器：空間夠時跟原本一樣撐滿，不夠時出現捲軸
+        left_scroll = ScrollableFrame(main_pane)
         right_frame = ttk.Frame(main_pane)
-        main_pane.add(left_frame, weight=3)
+        main_pane.add(left_scroll, weight=3)
         main_pane.add(right_frame, weight=2)
 
-        self._build_left(left_frame)
+        self._build_left(left_scroll.inner)
         self._build_right(right_frame)
+
+        # 視窗顯示後，依左欄內容需要的寬度設定分隔線位置（右欄至少保留 380px）
+        def _place_sash():
+            total = main_pane.winfo_width()
+            if total <= 1:
+                self.after(50, _place_sash)
+                return
+            need = left_scroll.inner.winfo_reqwidth() + 20  # 20 = 捲軸寬度
+            main_pane.sashpos(0, max(300, min(need, total - 380)))
+        self.after(50, _place_sash)
 
     def _build_left(self, parent):
         # ── 1. 連線設定 ──────────────────────────────────────────────────────
@@ -266,8 +358,6 @@ class FmsTesterApp(tk.Tk):
         ttk.Label(flow_group, text="熄火確認:", font=("Helvetica", 8, "bold")).grid(row=5, column=0, sticky=tk.W, padx=(0, 3), pady=(6, 0))
         ttk.Button(flow_group, text="E. TBOX 熄火確認 ✅（can_restart → true）",
                    command=lambda: self._load_flow_preset("TBOX_ENGINE_OFF")).grid(row=5, column=1, columnspan=2, **b)
-        ttk.Button(flow_group, text="E. TBOX 熄火確認 ✅（開放重啟）",
-                   command=lambda: self._load_flow_preset("TBOX_ENGINE_OFF")).grid(row=5, column=1, columnspan=2, **b)
 
         for i in range(1, 4):
             flow_group.columnconfigure(i, weight=1)
@@ -297,11 +387,12 @@ class FmsTesterApp(tk.Tk):
         payload_group = ttk.LabelFrame(parent, text=" 4. MQTT Inform Payload 編輯器 ", padding=10)
         payload_group.pack(fill=tk.BOTH, expand=True)
 
-        self.txt_payload = scrolledtext.ScrolledText(payload_group, height=10, font=("Consolas", 10))
-        self.txt_payload.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
-
+        # 先把按鈕釘在底部再放編輯器：空間不足時被壓縮的是編輯器，而不是按鈕
         self.btn_send = ttk.Button(payload_group, text="🚀 發送 MQTT Inform 封包", command=self._publish_mqtt)
-        self.btn_send.pack(fill=tk.X)
+        self.btn_send.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.txt_payload = scrolledtext.ScrolledText(payload_group, height=8, font=("Consolas", 10))
+        self.txt_payload.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, 5))
 
     def _build_right(self, parent):
         # ── 實時車輛狀態 ──────────────────────────────────────────────────────

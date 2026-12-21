@@ -5,7 +5,17 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel   # Intel Mac
+            arch: x86_64
+          - runner: macos-15         # Apple Silicon (M 系列)
+            arch: arm64
 
     steps:
       - name: Checkout
@@ -21,19 +31,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Install PyInstaller
-        run: |
-          pip install pyinstaller
-
       - name: Verify environment
         run: |
           python --version
-          python -c "import tkinter; print('Tkinter OK')"
+          python -c "import platform; print('Arch:', platform.machine())"
+          python -c "import tkinter; print('Tkinter OK, Tk', tkinter.TkVersion)"
           pyinstaller --version
 
       - name: Build macOS app
         run: |
           pyinstaller \
+            --noconfirm \
+            --clean \
             --windowed \
             --name FMS_Tester \
             fms_mock_tester.py
@@ -42,14 +51,16 @@ jobs:
         run: |
           ls -lah dist
           test -d "dist/FMS_Tester.app"
+          file "dist/FMS_Tester.app/Contents/MacOS/FMS_Tester"
 
       - name: Create Zip for macOS App
         run: |
           cd dist
-          zip -r FMS_Tester-macOS.zip FMS_Tester.app
+          # 用 ditto 壓縮：保留 .app 內的 symlink、執行權限與簽章
+          ditto -c -k --keepParent FMS_Tester.app "FMS_Tester-macOS-${{ matrix.arch }}.zip"
 
       - name: Upload macOS app
         uses: actions/upload-artifact@v4
         with:
-          name: FMS_Tester-macOS
-          path: dist/FMS_Tester-macOS.zip
+          name: FMS_Tester-macOS-${{ matrix.arch }}
+          path: dist/FMS_Tester-macOS-${{ matrix.arch }}.zip
